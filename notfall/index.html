@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>Notfallpass — Gutversorgt</title>
+<style>
+  /* Self-contained on purpose: no CDN, no external fonts — the page must
+     work on any static host and load fast on a paramedic's phone. */
+  :root {
+    --red: #C62828; --red-bg: #FDECEA;
+    --text: #1F2430; --muted: #6B7280;
+    --surface: #F4F5F7; --card: #FFFFFF; --line: #E5E7EB;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: var(--surface); color: var(--text);
+    padding: 16px; max-width: 560px; margin: 0 auto;
+    -webkit-text-size-adjust: 100%;
+  }
+  .banner {
+    background: var(--red); color: #fff; text-align: center;
+    padding: 12px 16px; border-radius: 14px;
+    font-size: 20px; font-weight: 800; letter-spacing: 1.5px;
+  }
+  h1 { font-size: 26px; margin-top: 16px; }
+  .born, .muted { color: var(--muted); font-size: 15px; }
+  .stand {
+    display: inline-block; background: var(--card); border-radius: 8px;
+    padding: 4px 10px; font-size: 13px; font-weight: 600; margin-top: 8px;
+  }
+  .card {
+    background: var(--card); border-radius: 14px; border: 1px solid var(--line);
+    margin-top: 16px; overflow: hidden;
+  }
+  .card h2 {
+    font-size: 12px; letter-spacing: 1px; text-transform: uppercase;
+    color: var(--muted); padding: 12px 16px 4px;
+  }
+  .row {
+    display: flex; justify-content: space-between; gap: 16px;
+    padding: 8px 16px; font-size: 15px;
+  }
+  .row .label { color: var(--muted); flex: 2; }
+  .row .value { flex: 3; text-align: right; font-weight: 600; overflow-wrap: anywhere; }
+  .row .value.alert { color: var(--red); }
+  .contact {
+    display: flex; align-items: center; gap: 12px;
+    padding: 10px 16px; border-top: 1px solid var(--line);
+    text-decoration: none; color: inherit;
+  }
+  .contact:first-of-type { border-top: none; }
+  .prio {
+    width: 28px; height: 28px; border-radius: 50%; background: var(--surface);
+    display: flex; align-items: center; justify-content: center;
+    font-size: 13px; font-weight: 700; flex-shrink: 0;
+  }
+  .contact .who { flex: 1; }
+  .contact .who .rel { color: var(--muted); font-size: 13px; }
+  .contact .phone { color: var(--red); font-weight: 700; white-space: nowrap; }
+  .center { text-align: center; padding: 48px 16px; }
+  .center .big { font-size: 44px; }
+  .center h1 { font-size: 20px; }
+  .center p { color: var(--muted); margin-top: 8px; font-size: 15px; }
+  footer { color: var(--muted); font-size: 12px; text-align: center; padding: 20px 8px; }
+  .callrow {
+    display: block; background: var(--red); color: #fff; text-align: center;
+    border-radius: 14px; padding: 14px; margin-top: 16px;
+    font-size: 17px; font-weight: 700; text-decoration: none;
+  }
+</style>
+</head>
+<body>
+  <div id="app" class="center"><div class="big">⏳</div><p>Notfalldaten werden geladen …<br>Loading emergency record …</p></div>
+
+<script>
+"use strict";
+// ── Konfiguration ────────────────────────────────────────────────────────────
+// Der "publishable" Key ist Supabases öffentlicher Client-Key (steckt genauso
+// im App-Bundle). Zugriffsschutz liegt serverseitig: get_emergency_record gibt
+// nur bei gültigem, nicht widerrufenem Token Daten zurück und protokolliert
+// jeden Abruf.
+const SUPABASE_URL = "https://opsqkierbrahjutpnnnb.supabase.co";
+const SUPABASE_ANON_KEY = "sb_publishable_WndCN1YQqM7KHyraYIldHQ_a-3dwcfR";
+
+const esc = (s) => String(s).replace(/[&<>"']/g,
+  (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+function fail(title, text) {
+  document.getElementById("app").innerHTML =
+    '<div class="big">🔒</div><h1>' + esc(title) + "</h1><p>" + esc(text) + "</p>";
+}
+
+function row(label, value, alert) {
+  if (value === null || value === undefined || value === "") return "";
+  return '<div class="row"><div class="label">' + esc(label) +
+         '</div><div class="value' + (alert ? " alert" : "") + '">' +
+         esc(value) + "</div></div>";
+}
+
+function card(title, rowsHtml) {
+  if (!rowsHtml) return "";
+  return '<div class="card"><h2>' + esc(title) + "</h2>" + rowsHtml + "</div>";
+}
+
+function fmtDate(iso) {
+  if (!iso) return null;
+  const d = new Date(iso);
+  if (isNaN(d)) return null;
+  return d.toLocaleDateString("de-DE", { day: "2-digit", month: "2-digit", year: "numeric" });
+}
+
+function render(r) {
+  const dnr = r.dnr_status === "no_resuscitation" ? "KEINE Reanimation (DNR)"
+            : r.dnr_status === "resuscitate"      ? "Reanimation gewünscht"
+            : null;
+  const directive = r.advance_directive_exists === true
+      ? ["vorhanden", r.advance_directive_location].filter(Boolean).join(" · ")
+      : r.advance_directive_exists === false ? "nicht vorhanden" : null;
+
+  const medRow = (m) => {
+    const scheme = m.is_prn
+        ? "bei Bedarf"
+        : [m.dose_morning, m.dose_noon, m.dose_evening, m.dose_night]
+            .map((d) => (d && String(d).trim()) || "0").join(" – ");
+    const label = m.strength ? m.name + " " + m.strength : m.name;
+    const extra = m.notes ? scheme + " · " + m.notes : scheme;
+    return row(label, extra);
+  };
+  const meds = (r.medications || []).map(medRow).join("");
+
+  const contacts = (r.emergency_contacts || []).map((c) =>
+    '<a class="contact" href="tel:' + esc((c.phone || "").replace(/[^+0-9]/g, "")) + '">' +
+      '<div class="prio">' + esc(c.priority ?? "·") + "</div>" +
+      '<div class="who">' + esc(c.name || "") +
+        (c.relationship ? '<div class="rel">' + esc(c.relationship) + "</div>" : "") +
+      "</div>" +
+      '<div class="phone">' + esc(c.phone || "") + "</div>" +
+    "</a>").join("");
+
+  document.getElementById("app").className = "";
+  document.getElementById("app").innerHTML =
+    '<div class="banner">NOTFALL · EMERGENCY</div>' +
+    (r.name ? "<h1>" + esc(r.name) + "</h1>" : "") +
+    (fmtDate(r.date_of_birth) ? '<div class="born">geb. ' + esc(fmtDate(r.date_of_birth)) + "</div>" : "") +
+    (fmtDate(r.updated_at) ? '<div class="stand">Stand: ' + esc(fmtDate(r.updated_at)) + "</div>" : "") +
+    '<a class="callrow" href="tel:112">Notruf 112 anrufen · Call 112</a>' +
+    card("Zugang / Access", row("Zugangshinweise", r.access_notes)) +
+    card("Medizinisch / Medical",
+      row("Reanimation / Resuscitation", dnr, r.dnr_status === "no_resuscitation") +
+      row("Patientenverfügung", directive) +
+      row("Blutgruppe / Blood type", r.blood_type) +
+      row("Allergien / Allergies", r.allergies, true) +
+      row("Wichtige Diagnosen", r.chronic_conditions) +
+      row("Implantate / Geräte", r.implants_devices) +
+      row("Infektionen (z. B. MRSA)", r.infections) +
+      row("Kommunikation", r.communication_notes)) +
+    (meds ? '<div class="card"><h2>Medikamente / Medication (mo – mi – ab – zN)</h2>' + meds + "</div>" : "") +
+    card("Versicherung & Pflege",
+      row("Pflegegrad", r.care_level) +
+      row("Krankenkasse", r.health_insurance_provider)) +
+    (contacts ? '<div class="card"><h2>Notfallkontakte / Emergency contacts</h2>' + contacts + "</div>" : "") +
+    "<footer>Gutversorgt-Notfallpass. Der Notfallpass des Betriebssystems (Sperrbildschirm) bleibt die offizielle Erstquelle.<br>" +
+    "Jeder Abruf dieser Seite wird protokolliert. / Every access to this page is logged.</footer>";
+}
+
+async function load() {
+  const token = new URLSearchParams(location.search).get("token");
+  if (!token) {
+    fail("Kein Zugangscode", "Diese Seite funktioniert nur über den QR-Code des Notfallpasses. / This page only works via the emergency-pass QR code.");
+    return;
+  }
+  try {
+    const resp = await fetch(SUPABASE_URL + "/rest/v1/rpc/get_emergency_record", {
+      method: "POST",
+      headers: {
+        "apikey": SUPABASE_ANON_KEY,
+        "Authorization": "Bearer " + SUPABASE_ANON_KEY,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ p_token: token, p_user_agent: navigator.userAgent }),
+    });
+    if (!resp.ok) throw new Error("HTTP " + resp.status);
+    const data = await resp.json();
+    if (!data) {
+      fail("Link nicht mehr gültig", "Dieser Notfall-Link wurde widerrufen oder existiert nicht. / This emergency link was revoked or does not exist.");
+      return;
+    }
+    render(data);
+  } catch (e) {
+    fail("Daten nicht erreichbar", "Bitte Internetverbindung prüfen und die Seite neu laden. / Please check the connection and reload.");
+  }
+}
+load();
+</script>
+</body>
+</html>
